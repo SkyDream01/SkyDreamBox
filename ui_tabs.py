@@ -252,7 +252,8 @@ class VideoTab(BaseTab, Ui_VideoTab):
     def _on_resolution_preset_changed(self, preset):
         if preset in RESOLUTION_PRESETS:
             width = RESOLUTION_PRESETS[preset]
-            self.resolution_edit.setText(f"{width}:-1")
+            # 按比例缩放并将高度取为偶数，兼容 H.264/yuv420p。
+            self.resolution_edit.setText(f"{width}:-2")
             self.resolution_edit.setEnabled(False)
         else:  # "自定义"
             self.resolution_edit.clear()

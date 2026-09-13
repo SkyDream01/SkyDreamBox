@@ -57,6 +57,27 @@ class CommandConstructionTests(unittest.TestCase):
             ["ffmpeg", "-i", r"C:\Media Files\input.mp4", "output.mp4"],
         )
 
+    def test_resolution_presets_generate_even_height_scale_filters(self):
+        tab = VideoTab(self.main_window)
+        tab.input_edit.setText("input.mp4")
+        tab.output_edit.setText("output.mp4")
+        tab.video_codec_combo.setCurrentText("libx264")
+
+        for preset, width in (("720p", 1280), ("1080p", 1920), ("2k", 2560), ("4k", 3840)):
+            with self.subTest(preset=preset):
+                tab.resolution_preset_combo.setCurrentText(preset)
+
+                self.assertEqual(tab.resolution_edit.text(), f"{width}:-2")
+                self.assertFalse(tab.resolution_edit.isEnabled())
+                self.assertTrue(validate_resolution(tab.resolution_edit.text()))
+                command = tab._get_command()
+                self.assertEqual(command[command.index("-vf") + 1], f"scale={width}:-2")
+
+        tab.resolution_preset_combo.setCurrentText("自定义")
+        self.assertTrue(tab.resolution_edit.isEnabled())
+        self.assertEqual(tab.resolution_edit.text(), "")
+        self.assertNotIn("-vf", tab._get_command())
+
     def test_stream_copy_rejects_filtering_options(self):
         tab = VideoTab(self.main_window)
         tab.input_edit.setText(str(Path("assets/logo.png").resolve()))
