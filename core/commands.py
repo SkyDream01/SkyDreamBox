@@ -10,6 +10,14 @@ from validators import validate_bitrate, validate_fps, validate_resolution
 VIDEO_ENCODERS = ["libx264", "libx265", "h264_nvenc", "hevc_nvenc", "h264_qsv", "hevc_qsv", "h264_amf", "hevc_amf", "libaom-av1"]
 VIDEO_CODECS = {"libx264": "h264", "libx265": "hevc", "libaom-av1": "av1"}
 RESOLUTION_PRESETS = {"720P": (1280, 720), "1080P": (1920, 1080), "2K": (2560, 1440), "4K": (3840, 2160)}
+AUDIO_OUTPUT_EXTENSIONS = {
+    "AAC": ("m4a", "aac"),
+    "WAV": ("wav",),
+    "FLAC": ("flac",),
+    "ALAC": ("m4a",),
+    "MP3": ("mp3",),
+}
+MP3_SAMPLE_RATES = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
 
 
 def resolution_filter(options):
@@ -236,13 +244,16 @@ def build_plan(task: TaskSpec, media: MediaInfo, media_by_path=None, available=N
         bits = int(options.get("bits", 0)) or (24 if stream.bits > 16 else 16)
         if bits not in {16, 24, 32}:
             raise ValueError("位深应为 16、24 或 32")
-        codec = {"AAC": "aac", "WAV": f"pcm_s{bits}le", "FLAC": "flac", "ALAC": "alac"}.get(fmt)
-        extensions = {"AAC": {"aac", "m4a"}, "WAV": {"wav"}, "FLAC": {"flac"}, "ALAC": {"m4a"}}
-        if not codec or ext not in extensions[fmt]:
+        if ext not in AUDIO_OUTPUT_EXTENSIONS.get(fmt, ()):
             raise ValueError("输出扩展名与音频格式不匹配")
+        codec = {"AAC": "aac", "WAV": f"pcm_s{bits}le", "FLAC": "flac", "ALAC": "alac", "MP3": "libmp3lame"}[fmt]
+        if fmt == "MP3" and available is not None and codec not in available:
+            raise ValueError(f"当前 FFmpeg 不提供 MP3 编码器 {codec}")
         args += ["-map", f"0:{a}", "-vn", "-c:a", codec]
-        if fmt == "AAC":
+        if fmt in {"AAC", "MP3"}:
             bitrate = options.get("audio_bitrate", "192k")
+            if fmt == "MP3":
+                bitrate = bitrate or "192k"
             if not validate_bitrate(bitrate):
                 raise ValueError("音频码率格式无效")
             args += ["-b:a", bitrate]
@@ -255,12 +266,21 @@ def build_plan(task: TaskSpec, media: MediaInfo, media_by_path=None, available=N
             if not 0 <= level <= 12:
                 raise ValueError("FLAC 压缩等级应为 0–12")
             args += ["-compression_level", str(level)]
-        for key, flag in [("sample_rate", "-ar"), ("channels", "-ac")]:
-            if options.get(key):
-                value = int(options[key])
-                if value <= 0:
-                    raise ValueError("采样率和声道数必须大于零")
-                args += [flag, str(value)]
+        sample_rate = int(options.get("sample_rate") or 0)
+        channels = int(options.get("channels") or 0)
+        if sample_rate < 0 or channels < 0:
+            raise ValueError("采样率和声道数必须大于零")
+        if fmt == "MP3":
+            if sample_rate and sample_rate not in MP3_SAMPLE_RATES:
+                raise ValueError("MP3 不支持所选采样率")
+            if channels > 2:
+                raise ValueError("MP3 仅支持单声道或立体声")
+            if not channels and stream.channels > 2:
+                channels = 2
+        if sample_rate:
+            args += ["-ar", str(sample_rate)]
+        if channels:
+            args += ["-ac", str(channels)]
     elif task.operation == "mux":
         selected = options.get("streams", [])
         external = options.get("external_audio", "")

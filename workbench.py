@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
 )
 
 from config import get_config
-from core.commands import build_plan, first_index
+from constants import APP_VERSION
+from core.commands import AUDIO_OUTPUT_EXTENSIONS, build_plan, first_index
 from core.models import TaskSpec, TaskStatus, output_path, task_outputs, allocate_output
 from core.queue import TaskQueue
 from core.services import ProbeService, EngineService
@@ -24,7 +25,13 @@ from utils import resource_path
 from styles import apply_theme, normalize_theme
 
 
-OPERATIONS = [("video", "视频压制", "自定义编码与画质，保留每一处细节"), ("trim", "音视频粗剪", "预览、标记与导出你需要的片段"), ("subtitle", "字幕处理", "可开关字幕轨，或将字幕固定到画面"), ("audio", "音频转换", "AAC / WAV / FLAC / ALAC"), ("mux", "抽取与封装", "选择媒体流，无损抽取与重新封装")]
+OPERATIONS = [
+    ("video", "视频压制", "自定义编码与画质，保留每一处细节"),
+    ("trim", "音视频粗剪", "预览、标记与导出你需要的片段"),
+    ("subtitle", "字幕处理", "可开关字幕轨，或将字幕固定到画面"),
+    ("audio", "音频转换", " / ".join(AUDIO_OUTPUT_EXTENSIONS)),
+    ("mux", "抽取与封装", "选择媒体流，无损抽取与重新封装"),
+]
 
 
 class EmptyTable(QTableWidget):
@@ -320,13 +327,14 @@ class Workbench(QMainWindow):
         self.queue_label.setObjectName("sectionTitle")
         row.addWidget(self.queue_label)
         row.addStretch()
-        row.addWidget(button("开始队列", self.queue.start, True))
+        self.resume_queue_button = button("继续队列", self.queue.start, True)
+        row.addWidget(self.resume_queue_button)
         row.addWidget(button("暂停后续", self.queue.pause))
         row.addWidget(button("停止当前", self.queue.cancel))
         self.show_log = QCheckBox("显示日志")
         row.addWidget(self.show_log)
         queue_layout.addLayout(row)
-        self.queue_table = EmptyTable(5, "准备好，即可开始", "设置参数后点击「加入队列」，在这里查看处理进度。")
+        self.queue_table = EmptyTable(5, "暂无任务", "任务加入后自动按队列顺序执行。")
         self.queue_table.setMinimumHeight(100)
         self.queue_table.setHorizontalHeaderLabels(["任务 / 文件", "状态", "进度", "处理详情", "输出"])
         self.queue_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -398,8 +406,8 @@ class Workbench(QMainWindow):
         layout.addWidget(group)
         self.engine_details = note("")
         layout.addWidget(self.engine_details)
-        layout.addWidget(note("配置与队列保存在：" + str(self.config.config_dir) + "\n队列在重新打开后保持暂停，已中断任务可重试。"))
-        layout.addWidget(note("SkyDreamBox · 天梦工具箱\n作者 Tensin · GNU GPL v3\nFFmpeg / FFprobe 为外部依赖，预览使用 Qt Multimedia。"))
+        layout.addWidget(note("配置与队列保存在：" + str(self.config.config_dir) + "\n重新打开后，已有待执行任务可通过「继续队列」启动，已中断任务可重试。"))
+        layout.addWidget(note(f"SkyDreamBox · 天梦工具箱 v{APP_VERSION}\n作者 Tensin · GNU GPL v3\nFFmpeg / FFprobe 为外部依赖，预览使用 Qt Multimedia。"))
         layout.addStretch()
         return panel
 
@@ -437,7 +445,7 @@ class Workbench(QMainWindow):
         self.notification.show()
 
     def choose_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "添加音视频文件", "", "媒体文件 (*.mp4 *.mkv *.flv *.mov *.avi *.webm *.m4a *.aac *.wav *.flac *.mp3 *.opus *.mka);;所有文件 (*)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "添加音视频文件", "", "媒体文件 (*.mp4 *.mkv *.flv *.mov *.avi *.webm *.m4a *.aac *.ac3 *.eac3 *.wav *.flac *.mp3 *.opus *.mka);;所有文件 (*)")
         self.add_files(paths)
 
     def add_files(self, paths):
@@ -679,7 +687,7 @@ class Workbench(QMainWindow):
             except (ValueError, OSError, TypeError, KeyError) as error:
                 self.records[path]["error"] = str(error)
         self._refresh_files()
-        self._notify(f"已{'保存' if self.editing_id else '加入'} {success} 个任务。" + ("其余文件请查看列表中的检查结果。" if success < len(paths) else "可继续添加任务，或开始队列。"))
+        self._notify(f"已{'保存' if self.editing_id else '加入'} {success} 个任务。" + ("其余文件请查看列表中的检查结果。" if success < len(paths) else ""))
         if self.editing_id and success:
             self.end_edit()
 
@@ -712,6 +720,7 @@ class Workbench(QMainWindow):
         task = next((t for t in self.queue.tasks if t.id == self.selected_task_id()), None)
         if not task or task is self.queue.current or task.status == TaskStatus.COMPLETED:
             return
+        self.queue.pause()
         if task.operation in {"raw", "legacy"}:
             original = ["ffmpeg"] + task.options["args"] + ([task.output] if task.operation == "legacy" else [])
             command, ok = QInputDialog.getMultiLineText(self, "编辑高级任务", "FFmpeg 命令（保留 Windows 路径双引号）", subprocess.list2cmdline(original))
@@ -726,7 +735,6 @@ class Workbench(QMainWindow):
                 except (ValueError, IndexError) as error:
                     self._notify(str(error))
             return
-        self.queue.pause()
         self.navigation.setCurrentRow(next(i for i, (op, _, _) in enumerate(OPERATIONS) if op == task.operation))
         self.add_files([task.source])
         self.records[task.source].update(copy.deepcopy(task.options))
@@ -772,7 +780,8 @@ class Workbench(QMainWindow):
         self.queue_table.blockSignals(False)
         completed = sum(t.status == TaskStatus.COMPLETED for t in self.queue.tasks)
         self.clear_queue_button.setEnabled(any(t is not self.queue.current for t in self.queue.tasks))
-        self.queue_label.setText(f"任务队列  {completed}/{len(self.queue.tasks)} 完成 · {'后续已暂停' if self.queue.paused else '顺序执行'}")
+        self.resume_queue_button.setEnabled(self.queue.paused)
+        self.queue_label.setText(f"任务队列  {completed}/{len(self.queue.tasks)} 完成 · {'后续已暂停' if self.queue.paused else '自动顺序执行'}")
 
     def _log(self, task_id, message):
         self.logs[task_id] = (self.logs.get(task_id, "") + message)[-100000:]
@@ -854,9 +863,9 @@ class Workbench(QMainWindow):
             QTimer.singleShot(0, self.close)
 
     def closeEvent(self, event):
+        self.queue.pause()
         if self.queue.current:
             self.closing = True
-            self.queue.pause()
             self.queue.cancel()
             event.ignore()
             return

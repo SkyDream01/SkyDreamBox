@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QListWidget, QSlider, QGridLayout, QSizePolicy,
 )
 
-from core.commands import VIDEO_ENCODERS, RESOLUTION_PRESETS
+from core.commands import AUDIO_OUTPUT_EXTENSIONS, MP3_SAMPLE_RATES, VIDEO_ENCODERS, RESOLUTION_PRESETS
 
 
 def combo(items):
@@ -383,10 +383,10 @@ class TaskForm(QWidget):
             self.fields.add("font_size", "SRT 字号", size)
             self.fields.add("alignment", "SRT 位置", VideoFields._choices([("底部", 2), ("居中", 5), ("顶部", 8)]))
         if operation == "audio":
-            self.fields.add("audio_format", "音频格式", combo(["AAC", "WAV", "FLAC", "ALAC"]))
-            self.fields.add("container", "输出扩展名", combo(["m4a", "aac"]))
-            self.fields.add("audio_bitrate", "AAC 码率", QLineEdit("192k"))
-            self.fields.add("sample_rate", "采样率", VideoFields._choices([("保持原始", 0)] + [(str(n), n) for n in [24000, 44100, 48000, 96000, 192000]]))
+            self.fields.add("audio_format", "音频格式", combo(list(AUDIO_OUTPUT_EXTENSIONS)))
+            self.fields.add("container", "输出扩展名", combo([]))
+            self.fields.add("audio_bitrate", "音频码率", QLineEdit("192k"))
+            self.fields.add("sample_rate", "采样率", QComboBox())
             self.fields.add("channels", "声道", VideoFields._choices([("保持原始", 0), ("单声道", 1), ("立体声", 2)]))
             self.fields.add("bits", "位深", VideoFields._choices([("自动匹配源位深", 0), ("16 位", 16), ("24 位", 24), ("32 位（WAV）", 32)]))
             level = QSpinBox()
@@ -466,10 +466,21 @@ class TaskForm(QWidget):
 
     def _audio_format(self):
         fmt = self.fields.fields["audio_format"].currentText()
+        mp3 = fmt == "MP3"
+        lossy = fmt in {"AAC", "MP3"}
         extension = self.fields.fields["container"]
         extension.clear()
-        extension.addItems({"AAC": ["m4a", "aac"], "WAV": ["wav"], "FLAC": ["flac"], "ALAC": ["m4a"]}[fmt])
-        for key, visible in [("audio_bitrate", fmt == "AAC"), ("compression", fmt == "FLAC"), ("bits", fmt != "AAC")]:
+        extension.addItems(AUDIO_OUTPUT_EXTENSIONS[fmt])
+        sample_rate = self.fields.fields["sample_rate"]
+        selected_rate = sample_rate.currentData()
+        sample_rate.clear()
+        sample_rate.addItem("自动匹配" if mp3 else "保持原始", 0)
+        rates = MP3_SAMPLE_RATES if mp3 else (24000, 44100, 48000, 96000, 192000)
+        for rate in rates:
+            sample_rate.addItem(str(rate), rate)
+        sample_rate.setCurrentIndex(max(0, sample_rate.findData(selected_rate)))
+        self.fields.fields["channels"].setItemText(0, "自动（最多双声道）" if mp3 else "保持原始")
+        for key, visible in [("audio_bitrate", lossy), ("compression", fmt == "FLAC"), ("bits", not lossy)]:
             self.fields.set_row_visible(self.fields.fields[key], visible)
 
     def add_segment(self):

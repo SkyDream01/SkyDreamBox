@@ -143,7 +143,11 @@ def build():
 
     if platform.system() == "Windows":
         print("配置 Windows 特定选项 (无控制台, 图标)...")
-        command.append("--windows-console-mode=disable")
+        command.extend([
+            "--windows-console-mode=disable",
+            f"--file-version={APP_VERSION}",
+            f"--product-version={APP_VERSION}",
+        ])
         if "--pefile" in sys.argv:
             # Supported by the verified Nuitka 2.7 toolchain; avoids the legacy
             # Dependency Walker scanner on Windows machines where it stalls.

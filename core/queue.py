@@ -25,7 +25,6 @@ class TaskQueue(QObject):
         self.tasks = []
         self.current = None
         self.plan = None
-        self.paused = True
         self.stopping = False
         self.step = 0
         self.buffer = ""
@@ -40,9 +39,15 @@ class TaskQueue(QObject):
         self.kill_timer = QTimer(self)
         self.kill_timer.setSingleShot(True)
         self.kill_timer.timeout.connect(self.process.kill)
+        self.next_timer = QTimer(self)
+        self.next_timer.setSingleShot(True)
+        self.next_timer.timeout.connect(self._next)
         self.probe.ready.connect(self._probed)
         self.probe.failed.connect(self._probe_failed)
         self._load()
+        self.paused = any(task.status == TaskStatus.PENDING for task in self.tasks)
+        if self.engine:
+            self.engine.updated.connect(self._schedule_next)
 
     def _load(self):
         if not self.storage.exists():
@@ -77,6 +82,7 @@ class TaskQueue(QObject):
         task = copy.deepcopy(task)
         self.tasks.append(task)
         self._changed()
+        self._schedule_next()
         return task
 
     def update(self, task_id, replacement):
@@ -88,6 +94,7 @@ class TaskQueue(QObject):
                 replacement.id = task.id
                 self.tasks[i] = replacement
                 self._changed()
+                self._schedule_next()
                 return
 
     def remove(self, task_id):
@@ -111,25 +118,27 @@ class TaskQueue(QObject):
         if task and task.status in {TaskStatus.FAILED, TaskStatus.INTERRUPTED, TaskStatus.CANCELLED}:
             task.status, task.error, task.progress = TaskStatus.PENDING, "", 0
             self._changed()
+            self._schedule_next()
 
     def start(self):
         if self.engine and not self.engine.ready:
-            self.storage_error.emit("引擎尚未就绪，请在设置中检查后再开始队列")
+            self.storage_error.emit("引擎尚未就绪，请在设置中检查后再继续队列")
             return
         self.paused = False
-        self._next()
+        self.changed.emit()
+        self._schedule_next()
 
     def pause(self):
         self.paused = True
+        self.next_timer.stop()
         self.changed.emit()
 
+    def _schedule_next(self):
+        if not self.current and not self.paused:
+            self.next_timer.start(0)
+
     def _next(self):
-        if self.current or self.paused:
-            return
-        if self.engine and not self.engine.ready:
-            self.paused = True
-            self.storage_error.emit("引擎尚未就绪，队列已暂停")
-            self.changed.emit()
+        if self.current or self.paused or (self.engine and not self.engine.ready):
             return
         self.current = next((t for t in self.tasks if t.status == TaskStatus.PENDING), None)
         if not self.current:
@@ -322,4 +331,4 @@ class TaskQueue(QObject):
         if self.paused:
             self.idle.emit()
         else:
-            QTimer.singleShot(0, self._next)
+            self._schedule_next()

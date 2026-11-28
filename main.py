@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QApplication
 
 from logger import setup_logger
 from config import get_config
+from constants import APP_VERSION
 from styles import apply_theme
 from workbench import Workbench
 
@@ -16,6 +17,7 @@ def main():
     setup_logger()
     app = QApplication(sys.argv)
     app.setApplicationName("SkyDreamBox")
+    app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName("SkyDreamBox")
     app.setStyle("Fusion")
     apply_theme(app, get_config().get("theme", "light"))

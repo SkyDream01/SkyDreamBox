@@ -54,7 +54,6 @@ def main():
         window.enqueue()
         if not window.queue.tasks:
             raise RuntimeError(window.notification.text() + repr(window.records))
-        window.queue.start()
         wait(lambda: window.queue.tasks[0].status in {TaskStatus.COMPLETED, TaskStatus.FAILED})
         if window.queue.tasks[0].status != TaskStatus.COMPLETED:
             raise RuntimeError(window.queue.tasks[0].error)

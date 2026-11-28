@@ -172,6 +172,20 @@ class PlannerTests(unittest.TestCase):
         self.assertIn("0:1", args)
         self.assertIn("24", args)
 
+    def test_mp3_rejects_invalid_output_settings(self):
+        cases = [
+            ("wav", {}, {"libmp3lame"}, "扩展名"),
+            ("mp3", {}, {"aac"}, "libmp3lame"),
+            ("mp3", {"audio_bitrate": "invalid"}, {"libmp3lame"}, "码率"),
+            ("mp3", {"sample_rate": 96000}, {"libmp3lame"}, "采样率"),
+            ("mp3", {"channels": 6}, {"libmp3lame"}, "声道"),
+        ]
+        for suffix, options, encoders, message in cases:
+            with self.subTest(suffix=suffix, options=options, encoders=encoders):
+                task = self.task("audio", suffix, audio_format="MP3", **options)
+                with self.assertRaisesRegex(ValueError, message):
+                    build_plan(task, self.media, available=encoders)
+
 
 class StorageTests(unittest.TestCase):
     def setUp(self):
@@ -205,6 +219,40 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(restored.load_error)
         self.assertFalse(restored.save())
         self.assertEqual(self.queue.storage.read_text(), "broken")
+
+    def test_auto_start_waits_for_engine_and_respects_pause(self):
+        engine = EngineService(self.config)
+        queue = TaskQueue(self.config, self.probe, engine)
+        with patch.object(queue, "_prepare") as prepare:
+            first = queue.add(TaskSpec("raw", "", ""))
+            APP.processEvents()
+            self.assertEqual(first.status, TaskStatus.PENDING)
+            prepare.assert_not_called()
+
+            engine.ready = True
+            engine.updated.emit()
+            wait_until(lambda: queue.current is first)
+            second = queue.add(TaskSpec("raw", "", ""))
+            APP.processEvents()
+            self.assertEqual(first.status, TaskStatus.RUNNING)
+            self.assertEqual(second.status, TaskStatus.PENDING)
+            prepare.assert_called_once_with()
+
+            queue.pause()
+            queue._complete(TaskStatus.COMPLETED)
+            third = queue.add(TaskSpec("raw", "", ""))
+            APP.processEvents()
+            self.assertIsNone(queue.current)
+            self.assertEqual(second.status, TaskStatus.PENDING)
+            self.assertEqual(third.status, TaskStatus.PENDING)
+
+            queue.start()
+            wait_until(lambda: queue.current is second)
+            self.assertEqual(third.status, TaskStatus.PENDING)
+            queue._complete(TaskStatus.COMPLETED)
+            wait_until(lambda: queue.current is third)
+            queue.pause()
+            queue._complete(TaskStatus.COMPLETED)
 
     def test_clear_preserves_active_task_and_persists_records(self):
         output = Path(self.temp.name) / "output.mp4"
@@ -292,10 +340,12 @@ class MediaIntegrationTests(unittest.TestCase):
         result = subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)], capture_output=True, check=True, timeout=10)
         return MediaInfo.from_probe(str(path), json.loads(result.stdout))
 
-    def execute(self, operation, suffix, **options):
-        output = output_path(self.source, operation, suffix)
-        task = TaskSpec(operation, str(self.source), output, options)
-        plan = build_plan(task, self.media)
+    def execute(self, operation, suffix, *, source=None, **options):
+        source = source or self.source
+        output = output_path(source, operation, suffix)
+        task = TaskSpec(operation, str(source), output, options)
+        media = self.media if source == self.source else self.inspect(source)
+        plan = build_plan(task, media)
         Path(plan.temp_dir).mkdir()
         try:
             for path, text in plan.text_files.items():
@@ -334,6 +384,24 @@ class MediaIntegrationTests(unittest.TestCase):
                 else:
                     duration = info.duration
                 self.assertAlmostEqual(duration, 3, delta=0.25)
+
+    def test_aac_and_ac3_export_to_mp3(self):
+        encoders = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"], timeout=10)
+        if b"libmp3lame" not in encoders.split():
+            self.skipTest("需要 libmp3lame 编码器")
+        aac = self.directory / "单声道.aac"
+        ac3 = self.directory / "环绕声.ac3"
+        self.run_ffmpeg(["-i", str(self.source), "-map", "0:a:0", "-c:a", "copy", str(aac)])
+        self.run_ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=5.1", "-t", "3", "-c:a", "ac3", str(ac3)])
+        for source, channels in [(aac, 1), (ac3, 2)]:
+            with self.subTest(source=source.suffix):
+                path = self.execute("audio", "mp3", source=source, audio_format="MP3")[0]
+                info = self.inspect(path)
+                self.assertEqual(len(info.streams), 1)
+                self.assertEqual(info.streams[0].codec, "mp3")
+                self.assertEqual(info.streams[0].channels, channels)
+                self.assertEqual(info.streams[0].sample_rate, 48000)
+                self.assertAlmostEqual(info.duration, 3, delta=0.25)
 
     def test_soft_subtitle_and_burn_with_special_path(self):
         subtitle = self.directory / "字幕 ' [a],;=.srt"
@@ -377,11 +445,13 @@ class MediaIntegrationTests(unittest.TestCase):
         config = TestConfig(self.directory)
         probe = ProbeService(config)
         queue = TaskQueue(config, probe, storage=self.directory / "integration-queue.json")
+        started = []
+        queue.process.started.connect(lambda: started.append([task.id for task in queue.tasks if task.status == TaskStatus.RUNNING]))
         bad = queue.add(TaskSpec("raw", "", "", {"args": ["-invalid_sdb_option"]}))
         output = output_path(self.source, "queued", "flac")
         good = queue.add(TaskSpec("audio", str(self.source), output, {"audio_format": "FLAC"}))
-        queue.start()
         wait_until(lambda: good.status in {TaskStatus.COMPLETED, TaskStatus.FAILED})
+        self.assertEqual(started, [[bad.id], [good.id]])
         self.assertEqual(bad.status, TaskStatus.FAILED)
         self.assertEqual(good.status, TaskStatus.COMPLETED, good.error)
         self.assertTrue(Path(output).exists())
@@ -629,6 +699,33 @@ class WorkbenchTests(unittest.TestCase):
         self.window.forms["audio"].restore({"audio_format": "ALAC", "container": "m4a", "bits": 24})
         self.assertEqual(self.window.forms["audio"].values()["container"], "m4a")
 
+    def test_audio_form_enqueues_mp3_output(self):
+        source = (Path(self.temp.name) / "source.ac3").resolve()
+        source.touch()
+        self.window.probe.request = lambda *args, **kwargs: None
+        self.window.engine.ready = True
+        self.window.engine.encoders = {"libmp3lame"}
+        self.window.navigation.setCurrentRow(3)
+        self.window.add_files([str(source)])
+        media = MediaInfo(str(source), 3, [StreamInfo(0, "audio", "ac3", channels=6)])
+        self.window.probe.cache[str(source)] = media
+        self.window._media_ready(str(source), media)
+
+        form = self.window.forms["audio"]
+        form.restore({"sample_rate": 96000})
+        form.fields.fields["audio_format"].setCurrentText("MP3")
+        self.assertEqual(form.values()["sample_rate"], 0)
+        self.assertTrue(form.fields.cells["audio_bitrate"].isVisible())
+        self.assertTrue(form.fields.cells["bits"].isHidden())
+        form.restore({"sample_rate": 44100, "audio_bitrate": "256k"})
+        self.window.enqueue()
+
+        self.assertEqual(len(self.window.queue.tasks), 1)
+        task = self.window.queue.tasks[0]
+        self.assertEqual(Path(task.output).suffix, ".mp3")
+        self.assertEqual(task.options["sample_rate"], 44100)
+        self.assertEqual(task.options["audio_bitrate"], "256k")
+
     def test_drop_adds_file_and_missing_subtitle_is_visible(self):
         path = Path(self.temp.name) / "example.mp4"
         path.touch()
@@ -656,15 +753,20 @@ class WorkbenchTests(unittest.TestCase):
             self.window._media_ready(path, self.window.probe.cache[path])
         self.window.enqueue()
         self.assertEqual(len(self.window.queue.tasks), 2)
+        first, second = self.window.queue.tasks
+        wait_until(lambda: self.window.queue.current is first)
+        self.assertEqual(second.status, TaskStatus.PENDING)
+        self.assertFalse(self.window.resume_queue_button.isEnabled())
         self.window.forms["video"].restore({"quality": 30})
-        self.assertEqual(self.window.queue.tasks[0].options["quality"], 18)
-        self.window.queue_table.selectRow(0)
+        self.assertEqual(first.options["quality"], 18)
+        self.window.queue_table.selectRow(1)
         self.window.edit_task()
+        self.assertTrue(self.window.resume_queue_button.isEnabled())
         self.window.forms["video"].restore({"quality": 21})
         self.window.enqueue()
         self.assertEqual(len(self.window.queue.tasks), 2)
-        self.assertEqual(self.window.queue.tasks[0].options["quality"], 21)
-        self.assertEqual(self.window.queue.tasks[1].options["quality"], 18)
+        self.assertEqual(self.window.queue.tasks[0].options["quality"], 18)
+        self.assertEqual(self.window.queue.tasks[1].options["quality"], 21)
 
     def test_soft_subtitles_expose_audio_conversion(self):
         form = self.window.forms["subtitle"]

@@ -80,7 +80,6 @@ class InstallationCheck:
                 if not self.window.queue.tasks:
                     self.fail(self.window.notification.text())
                     return
-                self.window.queue.start()
                 self.state = "encode"
             elif self.state == "encode":
                 task = self.window.queue.tasks[0]

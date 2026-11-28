@@ -6,7 +6,7 @@
 # 应用信息
 # =============================================================================
 APP_NAME = "SkyDreamBox - 天梦工具箱"
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 AUTHOR = "Tensin"
 GITHUB_URL = "https://github.com/SkyDream01/SkyDreamBox"
 
